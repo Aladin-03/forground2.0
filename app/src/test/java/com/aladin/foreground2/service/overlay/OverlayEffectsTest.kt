@@ -173,7 +173,13 @@ class OverlayEffectsTest {
             val until = START + TIMING.mindfulWindowMillis
             effects.apply(update(YOUTUBE, GateEffect.ShowPrompt))
             effects.apply(
-                GateUpdate(YOUTUBE, GateState.Prompting, GateState.Allowed(until), listOf(GateEffect.HideOverlay), ""),
+                GateUpdate(
+                    YOUTUBE,
+                    GateState.Prompting,
+                    GateState.Allowed(until),
+                    listOf(GateEffect.HideOverlay, GateEffect.ShowPill(until)),
+                    "",
+                ),
             )
             assertEquals(listOf("show prompt $YOUTUBE", "hide"), host.calls)
             assertEquals(listOf("show $YOUTUBE until=$until"), pill.calls)
@@ -183,8 +189,19 @@ class OverlayEffectsTest {
     fun `leaving the allowed app hides the pill`() =
         runTest {
             val allowed = GateState.Allowed(START + TIMING.mindfulWindowMillis)
-            effects.apply(GateUpdate(YOUTUBE, allowed, GateState.Idle, emptyList(), ""))
+            effects.apply(GateUpdate(YOUTUBE, allowed, allowed, listOf(GateEffect.HidePill), ""))
             assertEquals(listOf("hide $YOUTUBE"), pill.calls)
+            assertEquals(emptyList<String>(), host.calls)
+        }
+
+    @Test
+    fun `coming back within the window shows the pill again with the same end`() =
+        runTest {
+            val until = START + TIMING.mindfulWindowMillis
+            val allowed = GateState.Allowed(until)
+            effects.apply(GateUpdate(YOUTUBE, allowed, allowed, listOf(GateEffect.HidePill), ""))
+            effects.apply(GateUpdate(YOUTUBE, allowed, allowed, listOf(GateEffect.ShowPill(until)), ""))
+            assertEquals(listOf("hide $YOUTUBE", "show $YOUTUBE until=$until"), pill.calls)
             assertEquals(emptyList<String>(), host.calls)
         }
 
@@ -197,7 +214,7 @@ class OverlayEffectsTest {
                     YOUTUBE,
                     GateState.Allowed(until),
                     GateState.Breathing(until),
-                    listOf(GateEffect.ShowBreath),
+                    listOf(GateEffect.HidePill, GateEffect.ShowBreath),
                     "",
                 ),
             )
@@ -209,7 +226,9 @@ class OverlayEffectsTest {
     fun `a lock from Home during the window hides the pill`() =
         runTest {
             val allowed = GateState.Allowed(START + TIMING.mindfulWindowMillis)
-            effects.apply(GateUpdate(YOUTUBE, allowed, GateState.Locked(START + 3_600_000L), emptyList(), ""))
+            effects.apply(
+                GateUpdate(YOUTUBE, allowed, GateState.Locked(START + 3_600_000L), listOf(GateEffect.HidePill), ""),
+            )
             assertEquals(listOf("hide $YOUTUBE"), pill.calls)
         }
 

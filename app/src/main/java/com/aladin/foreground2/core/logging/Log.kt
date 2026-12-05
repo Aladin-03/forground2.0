@@ -28,7 +28,11 @@ object Log {
         Widget("Widget"),
         Pill("Pill"),
         Mode("Mode"),
+        Svc("Svc"),
     }
+
+    /** Diagnostics build only: raw usage events and the service heartbeat. */
+    val diag: Boolean = BuildConfig.DIAG_LOGGING
 
     @Volatile
     var enabled: Boolean = BuildConfig.LOGGING_ENABLED

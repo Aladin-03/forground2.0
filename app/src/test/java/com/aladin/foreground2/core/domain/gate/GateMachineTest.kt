@@ -4,10 +4,12 @@ import com.aladin.foreground2.core.config.Timing
 import com.aladin.foreground2.core.domain.FakeClock
 import com.aladin.foreground2.core.domain.gate.GateEffect.DeleteLock
 import com.aladin.foreground2.core.domain.gate.GateEffect.HideOverlay
+import com.aladin.foreground2.core.domain.gate.GateEffect.HidePill
 import com.aladin.foreground2.core.domain.gate.GateEffect.PersistLock
 import com.aladin.foreground2.core.domain.gate.GateEffect.ShowBreath
 import com.aladin.foreground2.core.domain.gate.GateEffect.ShowDurationPicker
 import com.aladin.foreground2.core.domain.gate.GateEffect.ShowLockScreen
+import com.aladin.foreground2.core.domain.gate.GateEffect.ShowPill
 import com.aladin.foreground2.core.domain.gate.GateEffect.ShowPrompt
 import com.aladin.foreground2.core.domain.gate.GateState.Allowed
 import com.aladin.foreground2.core.domain.gate.GateState.Breathing
@@ -130,7 +132,7 @@ class GateMachineTest {
             gate.enterAndBreathe()
             gate.answerNo()
             val until = gate.now() + DAY
-            assertEquals(emptyList<GateEffect>(), gate.lockAdded(until))
+            assertEquals(listOf(HidePill), gate.lockAdded(until))
             assertEquals(Locked(until), gate.state)
             assertEquals(emptyList<GateEffect>(), gate.tickFor(DEBUG.mindfulWindowMillis))
             gate.leave()
@@ -166,13 +168,11 @@ class GateMachineTest {
         }
 
         @Test
-        fun `switching away and back gives a fresh breath`() {
+        fun `switching away mid-breath and back gives a fresh breath`() {
             val gate = GateDriver()
-            gate.enterAndBreathe()
-            gate.answerNo()
-            gate.advance(MINUTE / 4)
-
-            assertEquals(emptyList<GateEffect>(), gate.leave()) // e.g. to WhatsApp
+            gate.enter()
+            gate.advance(3_000L)
+            assertEquals(listOf(HideOverlay), gate.leave()) // e.g. to WhatsApp
             assertEquals(Idle, gate.state)
             gate.advance(5_000L)
 
@@ -202,7 +202,7 @@ class GateMachineTest {
 
         @Test
         fun `entering from every non-locked state starts a breath`() {
-            listOf(Idle, Breathing(START - 1), Prompting, PickingDuration(), Allowed(START + MINUTE)).forEach { from ->
+            listOf(Idle, Breathing(START - 1), Prompting, PickingDuration(), Allowed(START)).forEach { from ->
                 val gate = GateDriver(initial = from)
                 assertEquals(listOf(ShowBreath), gate.enter(), "from $from")
                 assertEquals(Breathing(START), gate.state, "from $from")
@@ -328,8 +328,9 @@ class GateMachineTest {
             val gate = GateDriver(timing)
             gate.enterAndBreathe()
             val answeredAt = gate.now()
-            assertEquals(listOf(HideOverlay), gate.answerNo())
-            assertEquals(Allowed(answeredAt + timing.mindfulWindowMillis), gate.state)
+            val until = answeredAt + timing.mindfulWindowMillis
+            assertEquals(listOf(HideOverlay, ShowPill(until)), gate.answerNo())
+            assertEquals(Allowed(until), gate.state)
         }
 
         @ParameterizedTest
@@ -346,7 +347,7 @@ class GateMachineTest {
 
             gate.advance(timing.pollIntervalMillis)
             assertEquals(until, gate.now())
-            assertEquals(listOf(ShowBreath), gate.tick())
+            assertEquals(listOf(HidePill, ShowBreath), gate.tick())
             assertEquals(Breathing(until), gate.state)
 
             gate.advance(timing.breathDurationMillis)
@@ -362,23 +363,55 @@ class GateMachineTest {
                 GateMachine.reduce(Allowed(until), GateEvent.Tick(until - 1), DEBUG),
             )
             assertEquals(
-                Transition(Breathing(until), listOf(ShowBreath)),
+                Transition(Breathing(until), listOf(HidePill, ShowBreath)),
                 GateMachine.reduce(Allowed(until), GateEvent.Tick(until), DEBUG),
             )
         }
 
         @Test
-        fun `leaving during the window ends the sitting`() {
+        fun `switching away and back within the window needs no breath`() {
             val gate = GateDriver()
             gate.enterAndBreathe()
             gate.answerNo()
+            val until = (gate.state as Allowed).until
             gate.advance(10_000L)
-            assertEquals(emptyList<GateEffect>(), gate.leave())
-            assertEquals(Idle, gate.state)
 
-            // Coming back within what would have been the window still breathes.
-            gate.advance(10_000L)
+            // Away (e.g. WhatsApp): the pill goes, the window keeps running.
+            assertEquals(listOf(HidePill), gate.leave())
+            assertEquals(Allowed(until), gate.state)
+            gate.advance(20_000L)
+
+            // Back before it ends: no breath, the pill shows the same end.
+            assertEquals(listOf(ShowPill(until)), gate.enter())
+            assertEquals(Allowed(until), gate.state)
+        }
+
+        @Test
+        fun `the window runs on while away, so back in it the next breath comes at the same end`() {
+            val gate = GateDriver()
+            gate.enterAndBreathe()
+            gate.answerNo()
+            val until = (gate.state as Allowed).until
+            gate.leave()
+            gate.advance(DEBUG.mindfulWindowMillis - 5_000L)
+            gate.enter()
+            assertEquals(emptyList<GateEffect>(), gate.tickFor(5_000L - DEBUG.pollIntervalMillis))
+            gate.advance(DEBUG.pollIntervalMillis)
+            assertEquals(until, gate.now())
+            assertEquals(listOf(HidePill, ShowBreath), gate.tick())
+        }
+
+        @Test
+        fun `coming back after the window ended breathes`() {
+            val gate = GateDriver()
+            gate.enterAndBreathe()
+            gate.answerNo()
+            val until = (gate.state as Allowed).until
+            gate.leave()
+            gate.advance(DEBUG.mindfulWindowMillis + MINUTE)
+            // Nothing happened while away; the entry after the end breathes.
             assertEquals(listOf(ShowBreath), gate.enter())
+            assertEquals(Breathing(until + MINUTE), gate.state)
         }
 
         @Test
@@ -419,7 +452,7 @@ class GateMachineTest {
             gate.answerNo(WatchMode.STRICT)
             assertEquals(emptyList<GateEffect>(), gate.tickFor(MINUTE - RELEASE.pollIntervalMillis))
             gate.advance(RELEASE.pollIntervalMillis)
-            assertEquals(listOf(ShowBreath), gate.tick())
+            assertEquals(listOf(HidePill, ShowBreath), gate.tick())
             gate.advance(RELEASE.breathDurationMillis - 1)
             assertEquals(emptyList<GateEffect>(), gate.breathFinished())
             gate.advance(1)

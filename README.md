@@ -37,10 +37,11 @@ this without an accessibility service: it detects apps with Usage access and blo
 <img src="docs/images/demo.gif" alt="Opening YouTube, the breath, Lock it now, picking 3 minutes, and the lock countdown" width="300" align="right">
 
 1. **Open a watched app.** A full-screen breathing pause covers it for **60 seconds**. You can't skip it, and Back
-   does nothing. If you leave and come back, the minute starts over.
+   does nothing. If you leave during the breath and come back, the minute starts over.
 2. **Choose.** After the breath, Foreground asks: *Block this app?*
-   - **No:** use the app for its window: **10, 5 or 1 minute**, depending on the app's mode. When the time is up,
-     the breath comes back.
+   - **No:** use the app for its window: **10, 5 or 1 minute**, depending on the app's mode. The window keeps
+     running if you switch away, and coming back before it ends needs no breath. When the time is up, the breath
+     comes back.
    - **Yes:** choose how long to lock it, from 1 minute to 30 days. **A lock can't be cancelled or shortened.**
 3. **Locked.** While an app is locked, opening it shows a live countdown and a single **Go home** button.
 
@@ -53,7 +54,7 @@ You don't have to wait for the prompt: **Lock it now** on the breath screen goes
 ### Breath gate
 
 Every time you open a watched app, a minute of slow breathing comes first, then the choice. Switching back from
-another app counts as opening it again.
+another app counts as opening it again, unless its window is still running.
 
 ![The breathing screen and the Block this app? prompt](docs/images/feature-breath.png)
 
@@ -86,7 +87,7 @@ never resumes playback afterwards; going back is your choice.
 
 ### Usage pill
 
-During the window, a small pill at the top right shows the time left and how long you've used the app
+While you're in the app during its window, a small pill at the top right shows the time left and how long you've used the app
 today, e.g. `9:33 · 3h 2m`. It stays in the same place in portrait, landscape and fullscreen video, and taps go
 through it to the app.
 

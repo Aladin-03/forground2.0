@@ -2,6 +2,27 @@
 
 All notable changes to Foreground 2.0. Versions follow `versionName` in `app/build.gradle.kts`.
 
+## [1.2.0] — 2026-12-05
+
+### Fixed
+
+- A swipe-home gesture started and then cancelled during the breath no longer drops the breath. Front-app detection
+  now tracks which activities are resumed and waits for the old app to pause before another one counts as in front.
+
+### Added
+
+- A safety net that starts the breath if a watched app is ever in front without a window, a lock or a breath.
+
+### Changed
+
+- The allowed window now runs on the clock across app switches: coming back inside the window opens the app with no
+  breath, and the usage pill shows the time left. When it ends with the app in front, the breath appears on the
+  spot; otherwise the next entry gets it.
+
+### Known issues
+
+- Opening a watched app right after unlocking the phone may skip the breath on some devices; under investigation.
+
 ## [1.1.0] — 2026-11-21
 
 ### Added
@@ -71,6 +92,7 @@ First release.
 - Detection survives reboots and app updates, and alerts when a required permission is revoked.
 - Release signing from `keystore.properties`; the APK is named `foreground2-<version>.apk`.
 
+[1.2.0]: https://github.com/Aladin-03/forground2.0/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Aladin-03/forground2.0/compare/v1.0.4...v1.1.0
 [1.0.4]: https://github.com/Aladin-03/forground2.0/compare/v1.0.3...v1.0.4
 [1.0.3]: https://github.com/Aladin-03/forground2.0/compare/v1.0.2...v1.0.3

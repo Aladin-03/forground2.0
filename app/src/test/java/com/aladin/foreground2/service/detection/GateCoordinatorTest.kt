@@ -5,10 +5,12 @@ import com.aladin.foreground2.core.data.repo.LockRepository
 import com.aladin.foreground2.core.domain.FakeClock
 import com.aladin.foreground2.core.domain.gate.GateEffect.DeleteLock
 import com.aladin.foreground2.core.domain.gate.GateEffect.HideOverlay
+import com.aladin.foreground2.core.domain.gate.GateEffect.HidePill
 import com.aladin.foreground2.core.domain.gate.GateEffect.PersistLock
 import com.aladin.foreground2.core.domain.gate.GateEffect.ShowBreath
 import com.aladin.foreground2.core.domain.gate.GateEffect.ShowDurationPicker
 import com.aladin.foreground2.core.domain.gate.GateEffect.ShowLockScreen
+import com.aladin.foreground2.core.domain.gate.GateEffect.ShowPill
 import com.aladin.foreground2.core.domain.gate.GateEffect.ShowPrompt
 import com.aladin.foreground2.core.domain.gate.GateState.Allowed
 import com.aladin.foreground2.core.domain.gate.GateState.Breathing
@@ -205,7 +207,7 @@ class GateCoordinatorTest {
             val updates = coordinator.handle(GateInput.AnsweredNo(YOUTUBE, clock.now))
             val until = clock.now + TIMING.mindfulWindowMillis
             assertEquals(
-                listOf(GateUpdate(YOUTUBE, Prompting, Allowed(until), listOf(HideOverlay), "YouTube")),
+                listOf(GateUpdate(YOUTUBE, Prompting, Allowed(until), listOf(HideOverlay, ShowPill(until)), "YouTube")),
                 updates,
             )
         }
@@ -220,24 +222,80 @@ class GateCoordinatorTest {
             assertTrue(tick().isEmpty())
             clock.advanceBy(1)
             assertEquals(
-                listOf(GateUpdate(YOUTUBE, Allowed(until), Breathing(until), listOf(ShowBreath), "YouTube")),
+                listOf(GateUpdate(YOUTUBE, Allowed(until), Breathing(until), listOf(HidePill, ShowBreath), "YouTube")),
                 tick(),
             )
         }
 
     @Test
-    fun `leaving during the allowed window ends it and the next entry breathes`() =
+    fun `switching away and back within the window opens the app with no breath`() =
         runTest {
             prompt(YOUTUBE)
             coordinator.handle(GateInput.AnsweredNo(YOUTUBE, clock.now))
+            val until = clock.now + TIMING.mindfulWindowMillis
             clock.advanceBy(5_000)
+            assertEquals(
+                listOf(GateUpdate(YOUTUBE, Allowed(until), Allowed(until), listOf(HidePill), "YouTube")),
+                front(WHATSAPP),
+            )
+            // The window runs on while away; ticks for WhatsApp don't touch it, and nothing reconciles.
+            clock.advanceBy(10_000)
+            assertTrue(tick().isEmpty())
+            assertEquals(
+                listOf(GateUpdate(YOUTUBE, Allowed(until), Allowed(until), listOf(ShowPill(until)), "YouTube")),
+                front(YOUTUBE),
+            )
+        }
+
+    @Test
+    fun `coming back after the window ended breathes`() =
+        runTest {
+            prompt(YOUTUBE)
+            coordinator.handle(GateInput.AnsweredNo(YOUTUBE, clock.now))
             front(LAUNCHER)
-            assertEquals(Idle, coordinator.stateOf(YOUTUBE))
-            val updates = front(YOUTUBE)
+            clock.advanceBy(TIMING.mindfulWindowMillis)
+            assertTrue(tick().isEmpty())
+            val until = clock.now
+            clock.advanceBy(1_000)
+            assertEquals(
+                listOf(GateUpdate(YOUTUBE, Allowed(until), Breathing(clock.now), listOf(ShowBreath), "YouTube")),
+                front(YOUTUBE),
+            )
+        }
+
+    @Test
+    fun `reconcile breathes for a watched app in front that is Idle with no overlay`() =
+        runTest {
+            // An entry the detector never reported: YouTube is in front before it is watched.
+            coordinator.handle(GateInput.WatchedChanged(listOf(watched(INSTAGRAM, "Instagram"))))
+            front(YOUTUBE)
+            coordinator.handle(
+                GateInput.WatchedChanged(listOf(watched(YOUTUBE, "YouTube"), watched(INSTAGRAM, "Instagram"))),
+            )
             assertEquals(
                 listOf(GateUpdate(YOUTUBE, Idle, Breathing(clock.now), listOf(ShowBreath), "YouTube")),
-                updates,
+                tick(),
             )
+            // Once breathing, it doesn't fire again.
+            clock.advanceBy(TIMING.pollIntervalMillis)
+            assertTrue(tick().isEmpty())
+        }
+
+    @Test
+    fun `reconcile leaves allowed, locked and prompting apps alone`() =
+        runTest {
+            prompt(YOUTUBE)
+            assertTrue(tick().isEmpty())
+            coordinator.handle(GateInput.AnsweredNo(YOUTUBE, clock.now))
+            assertTrue(tick().isEmpty())
+            front(INSTAGRAM)
+            coordinator.handle(GateInput.LockStarted(INSTAGRAM, clock.now + HOUR))
+            locks.lock(INSTAGRAM, clock.now + HOUR)
+            coordinator.handle(GateInput.LocksChanged(locks.stored.toMap()))
+            front(LAUNCHER)
+            front(INSTAGRAM)
+            clock.advanceBy(TIMING.pollIntervalMillis)
+            assertTrue(tick().isEmpty())
         }
 
     @Test
@@ -451,7 +509,7 @@ class GateCoordinatorTest {
             val until = clock.now + HOUR
             locks.lock(YOUTUBE, until)
             assertEquals(
-                listOf(GateUpdate(YOUTUBE, Idle, Locked(until), emptyList(), "YouTube")),
+                listOf(GateUpdate(YOUTUBE, Allowed(allowedUntil), Locked(until), listOf(HidePill), "YouTube")),
                 coordinator.handle(GateInput.LocksChanged(locks.stored.toMap())),
             )
             clock.advanceBy(1_000)
@@ -473,7 +531,7 @@ class GateCoordinatorTest {
             val allowed = coordinator.stateOf(YOUTUBE)
             val until = clock.now + HOUR
             assertEquals(
-                listOf(GateUpdate(YOUTUBE, allowed, Locked(until), emptyList(), "YouTube")),
+                listOf(GateUpdate(YOUTUBE, allowed, Locked(until), listOf(HidePill), "YouTube")),
                 coordinator.handle(GateInput.LocksChanged(mapOf(YOUTUBE to until))),
             )
         }
@@ -555,7 +613,7 @@ class GateCoordinatorTest {
             clock.advanceBy(TIMING.strictWindowMillis)
             assertTrue(tick().isEmpty())
             clock.advanceBy(until - clock.now)
-            assertEquals(listOf(ShowBreath), tick().single().effects)
+            assertEquals(listOf(HidePill, ShowBreath), tick().single().effects)
 
             // The next window is the strict one.
             clock.advanceBy(TIMING.breathDurationMillis)
@@ -574,7 +632,7 @@ class GateCoordinatorTest {
             coordinator.handle(GateInput.WatchedChanged(listOf(watched(YOUTUBE, "YouTube", WatchMode.MINDFUL))))
             assertEquals(Allowed(until), coordinator.stateOf(YOUTUBE))
             clock.advanceBy(TIMING.strictWindowMillis)
-            assertEquals(listOf(ShowBreath), tick().single().effects)
+            assertEquals(listOf(HidePill, ShowBreath), tick().single().effects)
         }
 
     @Test

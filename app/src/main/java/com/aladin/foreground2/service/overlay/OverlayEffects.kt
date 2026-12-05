@@ -23,8 +23,8 @@ import javax.inject.Singleton
 /**
  * Carries out the overlay effects of each [GateUpdate] on [OverlayHost], and turns what the user does on an overlay
  * back into [inputs] for the coordinator. Remembers which app the overlay belongs to, so a HideOverlay for some other
- * app (e.g. an unwatched app that wasn't in front) leaves it alone. Also shows the [UsagePill] while a gate is
- * Allowed (rule 10).
+ * app (e.g. an unwatched app that wasn't in front) leaves it alone. Also shows and hides the [UsagePill] (rule 10) on
+ * the gate's ShowPill / HidePill.
  */
 @Singleton
 class OverlayEffects
@@ -48,7 +48,6 @@ class OverlayEffects
 
         suspend fun apply(update: GateUpdate) =
             withContext(Dispatchers.Main.immediate) {
-                updatePill(update)
                 update.effects.forEach { apply(update, it) }
             }
 
@@ -57,19 +56,6 @@ class OverlayEffects
             shownFor = null
             host.hide()
             pill.hideAll()
-        }
-
-        /**
-         * Rule 10: the pill is up exactly while the gate is Allowed, which only the app in front can be. Every way
-         * out (leaving, the window ending into a breath, a lock from Home, being unwatched) leaves Allowed, so it
-         * never shares the screen with the breath, prompt, picker or lock screen.
-         */
-        private fun updatePill(update: GateUpdate) {
-            val to = update.to
-            when {
-                to is GateState.Allowed -> pill.show(update.packageName, to.until)
-                update.from is GateState.Allowed -> pill.hide(update.packageName)
-            }
         }
 
         private fun apply(
@@ -83,6 +69,10 @@ class OverlayEffects
                 GateEffect.ShowPrompt -> showPrompt(pkg, update.label)
                 GateEffect.ShowDurationPicker -> showDurationPicker(pkg, update.label, update.to)
                 is GateEffect.ShowLockScreen -> showLockScreen(pkg, update.label, effect.until)
+                // The gate state machine shows the pill only for the app in front in its window, and hides it on
+                // every way out (leaving, the window ending, a lock from Home, being unwatched).
+                is GateEffect.ShowPill -> pill.show(pkg, effect.until)
+                GateEffect.HidePill -> pill.hide(pkg)
                 // Written by the coordinator before the update reaches here.
                 is GateEffect.PersistLock, GateEffect.DeleteLock -> Unit
             }

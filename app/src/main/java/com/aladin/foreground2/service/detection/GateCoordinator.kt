@@ -85,8 +85,10 @@ data class GateUpdate(
 /**
  * Holds every watched app's gate state in memory and turns front-app changes into Entered/Left, poll ticks into
  * Tick for the watched app in front (and for any app whose lock has ended), and overlay events into the matching gate
- * events. Locks are the exception to "in memory": [loadLocks] reads the active ones from [LockRepository] when the
- * service starts, PersistLock / DeleteLock effects are written back before [handle] returns, and
+ * events. Each tick also reconciles the app in front: a watched app that is in front, Idle and without an overlay
+ * (an entry that was missed) gets its breath. An allowed window outlives leaving the app (rule 5). Locks are the
+ * exception to "in memory": [loadLocks] reads the active ones from [LockRepository] when the service starts,
+ * PersistLock / DeleteLock effects are written back before [handle] returns, and
  * [GateInput.LocksChanged] (the locks table as a Flow) picks up locks stored elsewhere, i.e. from Home. Each app's
  * mode comes with [GateInput.WatchedChanged] and is read when No starts a window, so a mode change never alters a
  * running window, only the next one.
@@ -104,6 +106,9 @@ class GateCoordinator
         private val states = mutableMapOf<String, GateState>()
         private var front: String? = null
 
+        /** Apps whose breath, prompt, picker or lock screen is up, as of the effects handed out so far. */
+        private val overlayUp = mutableSetOf<String>()
+
         /** Unlock time per package, mirroring the repository. Survives an app being unwatched and rewatched. */
         private val lockedUntil = mutableMapOf<String, Long>()
 
@@ -120,6 +125,7 @@ class GateCoordinator
         suspend fun loadLocks() {
             if (states.isNotEmpty()) Log.i(Log.Area.Gate) { "reset, dropping in-memory gates $states" }
             states.clear()
+            overlayUp.clear()
             lockedUntil.clear()
             watched = emptyMap()
             front = null
@@ -136,7 +142,7 @@ class GateCoordinator
                 is GateInput.Tick -> onTick(input.at)
                 is GateInput.BreathFinished -> sendIfWatched(input.packageName, GateEvent.BreathFinished(input.at))
                 is GateInput.AnsweredNo ->
-                    sendIfWatched(input.packageName, GateEvent.AnsweredNo(input.at, modeOf(input.packageName)))
+                    sendIfWatched(input.packageName, GateEvent.AnsweredNo(input.at, watched.modeOf(input.packageName)))
                 is GateInput.AnsweredYes -> sendIfWatched(input.packageName, GateEvent.AnsweredYes)
                 is GateInput.LockNowRequested -> sendIfWatched(input.packageName, GateEvent.LockNowRequested(input.at))
                 is GateInput.PickerCancelled -> sendIfWatched(input.packageName, GateEvent.PickerCancelled(input.at))
@@ -163,9 +169,6 @@ class GateCoordinator
             }
         }
 
-        /** [packageName]'s mode right now. Only asked for watched apps; the default covers the unwatched case. */
-        private fun modeOf(packageName: String): WatchMode = watched[packageName]?.mode ?: WatchMode.DEFAULT
-
         /** Overlay events can arrive after the app was unwatched; those are dropped. */
         private suspend fun sendIfWatched(
             packageName: String,
@@ -183,7 +186,8 @@ class GateCoordinator
 
         /**
          * Ticks the watched app in front, and every app whose lock has ended so its row is deleted promptly (rule 8)
-         * even if it isn't in front. Ended locks of unwatched apps have no gate; they are just deleted.
+         * even if it isn't in front. Ended locks of unwatched apps have no gate; they are just deleted. Then
+         * reconciles the app in front ([reconcile]).
          */
         private suspend fun onTick(at: Long): List<GateUpdate> {
             val ended = lockedUntil.filterValues { it <= at }.keys
@@ -192,10 +196,25 @@ class GateCoordinator
                 lockedUntil.keys -= endedUnwatched
                 locks.deleteEnded()
             }
-            return (listOfNotNull(front) + ended)
-                .distinct()
-                .filter { it in watched }
-                .mapNotNull { send(it, GateEvent.Tick(at)) }
+            val ticked =
+                (listOfNotNull(front) + ended)
+                    .distinct()
+                    .filter { it in watched }
+                    .mapNotNull { send(it, GateEvent.Tick(at)) }
+            return ticked + listOfNotNull(reconcile(at))
+        }
+
+        /**
+         * Safety net for a missed entry: a watched app in front that is Idle (not Allowed, not Locked) with nothing
+         * of ours on screen gets its breath now, as if it had just been entered. Logged, to see how often events go
+         * missing. Idle in front with an overlay up is the lock screen of a lock that just ended, which stays.
+         */
+        private suspend fun reconcile(at: Long): GateUpdate? {
+            val pkg = front?.takeIf { it in watched && it !in overlayUp && stateOf(it) == GateState.Idle }
+            return pkg?.let {
+                Log.w(Log.Area.Gate) { "reconcile: ${watched.getValue(it).label} in front, Idle, no overlay" }
+                send(it, GateEvent.Entered(at))
+            }
         }
 
         /**
@@ -207,6 +226,7 @@ class GateCoordinator
             val removed = watched.keys - next.keys
             val updates = removed.mapNotNull { send(it, GateEvent.Left(clock.nowMillis())) }
             removed.forEach { states.remove(it) }
+            overlayUp -= removed
             if (watched.keys != next.keys) {
                 Log.i(Log.Area.Gate) { "watching ${next.values.map { "${it.label} (${it.mode.key})" }}" }
             }
@@ -244,6 +264,15 @@ class GateCoordinator
                 locks.deleteEnded()
             }
             states[packageName] = transition.state
+            transition.effects.forEach { effect ->
+                when (effect) {
+                    GateEffect.ShowBreath, GateEffect.ShowPrompt, GateEffect.ShowDurationPicker,
+                    is GateEffect.ShowLockScreen,
+                    -> overlayUp += packageName
+                    GateEffect.HideOverlay -> overlayUp -= packageName
+                    else -> Unit
+                }
+            }
             val label = watched[packageName]?.label ?: packageName
             Log.i(Log.Area.Gate) {
                 "$label ${from.name} -> ${transition.state.name}, " +
@@ -265,3 +294,7 @@ class GateCoordinator
                     else -> this::class.simpleName.orEmpty()
                 }
     }
+
+/** [packageName]'s mode right now. Only asked for watched apps; the default covers the unwatched case. */
+private fun Map<String, WatchedApp>.modeOf(packageName: String): WatchMode =
+    this[packageName]?.mode ?: WatchMode.DEFAULT

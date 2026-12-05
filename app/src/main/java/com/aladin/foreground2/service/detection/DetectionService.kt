@@ -91,6 +91,8 @@ class DetectionService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var job: Job? = null
 
+    @Volatile private var polling = false
+
     override fun onCreate() {
         super.onCreate()
         Log.i(Log.Area.Detect) { "service onCreate" }
@@ -114,6 +116,7 @@ class DetectionService : Service() {
             job = scope.launch { run() }
             scope.launch { watchPermissions() }
             scope.launch { usageHistory.catchUp(HistoryTrigger.ServiceStart) }
+            if (Log.diag) scope.launch { heartbeat() }
             scope.launch { widgetTriggers.triggers(screenState.unlocked).collect { widgetRefresher.refresh(it) } }
         }
         return START_STICKY
@@ -141,6 +144,7 @@ class DetectionService : Service() {
         val polling =
             screenState.unlocked.flatMapLatest { unlocked ->
                 Log.i(Log.Area.Detect) { if (unlocked) "unlocked, polling" else "screen off, polling paused" }
+                polling = unlocked
                 if (unlocked) merge(detector.changes().map(GateInput::FrontChanged), ticks()) else emptyFlow()
             }
         // One collector, so the coordinator sees inputs strictly one at a time and effects run in order.
@@ -157,6 +161,21 @@ class DetectionService : Service() {
             if (input is GateInput.Tick && dayWatcher.dayChanged(input.at)) {
                 scope.launch { usageHistory.catchUp(HistoryTrigger.Midnight, rewriteYesterday = true) }
             }
+        }
+    }
+
+    /** Diagnostics build only: proves the process and its coroutines are alive, and shows any freeze as a gap. */
+    private suspend fun heartbeat() {
+        val pid = android.os.Process.myPid()
+        var last = clock.nowMillis()
+        while (true) {
+            delay(HEARTBEAT_MILLIS)
+            val now = clock.nowMillis()
+            Log.d(Log.Area.Svc) {
+                "heartbeat pid=$pid gap=${now - last}ms polling=$polling front=${detector.current} " +
+                    "lastPollAgo=${detector.lastPollAt?.let { now - it }}ms"
+            }
+            last = now
         }
     }
 
@@ -191,4 +210,8 @@ class DetectionService : Service() {
                 delay(timing.permissionCheckIntervalMillis)
             }
         }.distinctUntilChanged()
+
+    private companion object {
+        const val HEARTBEAT_MILLIS = 30_000L
+    }
 }

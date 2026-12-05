@@ -26,17 +26,27 @@ private val TIMING =
 
 /** Usage log backed by a list; records each queried window. */
 private class FakeUsageEventSource : UsageEventSource {
-    val events = mutableListOf<ResumedEvent>()
+    val events = mutableListOf<ActivityEvent>()
     val windows = mutableListOf<LongRange>()
 
-    override fun resumedEvents(
+    override fun activityEvents(
         from: Long,
         to: Long,
-    ): List<ResumedEvent> {
+    ): List<ActivityEvent> {
         windows += from until to
         return events.filter { it.timestamp in from until to }
     }
 }
+
+private fun resumed(
+    pkg: String,
+    at: Long,
+) = ActivityEvent(pkg, "$pkg.Main", ActivityEventType.Resumed, at)
+
+private fun paused(
+    pkg: String,
+    at: Long,
+) = ActivityEvent(pkg, "$pkg.Main", ActivityEventType.Paused, at)
 
 class FrontAppDetectorTest {
     private val clock = FakeClock(now = START)
@@ -59,17 +69,18 @@ class FrontAppDetectorTest {
 
     @Test
     fun `reports the app already in front, then each switch`() {
-        source.events += ResumedEvent(YOUTUBE, START - 60_000)
+        source.events += resumed(YOUTUBE, START - 60_000)
         assertEquals(listOf(FrontAppChanged(YOUTUBE, START)), detector.poll())
 
-        source.events += ResumedEvent(LAUNCHER, START + 200)
+        source.events += paused(YOUTUBE, START + 150)
+        source.events += resumed(LAUNCHER, START + 200)
         clock.advanceBy(500)
         assertEquals(listOf(FrontAppChanged(LAUNCHER, START + 200)), detector.poll())
     }
 
     @Test
     fun `after a reset the app still in front is reported again`() {
-        source.events += ResumedEvent(YOUTUBE, START - 60_000)
+        source.events += resumed(YOUTUBE, START - 60_000)
         assertEquals(listOf(FrontAppChanged(YOUTUBE, START)), detector.poll())
         clock.advanceBy(500)
         assertEquals(emptyList<FrontAppChanged>(), detector.poll())
@@ -85,7 +96,7 @@ class FrontAppDetectorTest {
         clock.advanceBy(500)
         detector.poll()
         // Timestamped before the previous poll but only visible now.
-        source.events += ResumedEvent(YOUTUBE, START + 400)
+        source.events += resumed(YOUTUBE, START + 400)
         clock.advanceBy(500)
         assertEquals(listOf(FrontAppChanged(YOUTUBE, START + 400)), detector.poll())
     }
@@ -94,11 +105,12 @@ class FrontAppDetectorTest {
     fun `changes polls every interval while collected`() =
         runTest {
             detector.changes().test {
-                source.events += ResumedEvent(YOUTUBE, START + 100)
+                source.events += resumed(YOUTUBE, START + 100)
                 clock.advanceBy(500)
                 assertEquals(FrontAppChanged(YOUTUBE, START + 100), awaitItem())
 
-                source.events += ResumedEvent(LAUNCHER, START + 700)
+                source.events += paused(YOUTUBE, START + 650)
+                source.events += resumed(LAUNCHER, START + 700)
                 clock.advanceBy(500)
                 assertEquals(FrontAppChanged(LAUNCHER, START + 700), awaitItem())
                 cancelAndIgnoreRemainingEvents()

@@ -25,7 +25,13 @@ class FrontAppDetector
         @param:OwnPackageName private val ownPackage: String,
     ) {
         private var tracker = FrontAppTracker(ownPackage)
-        private var lastPollAt: Long? = null
+
+        /** When the last poll ran (epoch ms), or null before the first. */
+        var lastPollAt: Long? = null
+            private set
+
+        /** The app the tracker believes is in front. */
+        val current: String? get() = tracker.current
 
         /**
          * Forgets what is in front, so the next poll looks back again and reports the current app as a fresh entry.
@@ -50,8 +56,14 @@ class FrontAppDetector
             val now = clock.nowMillis()
             // Events can land in the log slightly after their timestamp, so windows overlap; the tracker dedupes.
             val from = lastPollAt?.let { it - OVERLAP_MILLIS } ?: (now - INITIAL_LOOKBACK_MILLIS)
-            val changes = tracker.consume(source.resumedEvents(from, now), now)
+            val events = source.activityEvents(from, now)
+            val before = tracker.describe()
+            val changes = tracker.consume(events, now)
             lastPollAt = now
+            if (Log.diag) {
+                val after = tracker.describe()
+                if (after != before) Log.d(Log.Area.Detect) { "resumed $after front=${tracker.current}" }
+            }
             changes.forEach { Log.d(Log.Area.Detect) { "front -> ${it.packageName} at=${it.at}" } }
             return changes
         }

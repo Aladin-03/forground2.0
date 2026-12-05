@@ -46,8 +46,8 @@ android {
         applicationId = "com.aladin.foreground2"
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "1.1.0"
+        versionCode = 7
+        versionName = "1.2.0"
     }
 
     signingConfigs {
@@ -74,6 +74,7 @@ android {
             buildConfigField("long", "WIDGET_REFRESH_INTERVAL_MS", "300_000L")
             buildConfigField("long", "WIDGET_MIN_REFRESH_INTERVAL_MS", "60_000L")
             buildConfigField("boolean", "LOGGING_ENABLED", "true")
+            buildConfigField("boolean", "DIAG_LOGGING", "false")
         }
         release {
             isMinifyEnabled = true
@@ -92,6 +93,15 @@ android {
             buildConfigField("long", "WIDGET_REFRESH_INTERVAL_MS", "300_000L")
             buildConfigField("long", "WIDGET_MIN_REFRESH_INTERVAL_MS", "60_000L")
             buildConfigField("boolean", "LOGGING_ENABLED", "false")
+            buildConfigField("boolean", "DIAG_LOGGING", "false")
+        }
+        // Diagnostics: the release build (signing, timings, R8) with logging on, plus every raw usage event
+        // ([Detect] raw ...) and a service heartbeat ([Svc], every 30 s). Installs over release with adb install -r.
+        create("diag") {
+            initWith(getByName("release"))
+            matchingFallbacks += "release"
+            buildConfigField("boolean", "LOGGING_ENABLED", "true")
+            buildConfigField("boolean", "DIAG_LOGGING", "true")
         }
     }
 
@@ -112,15 +122,21 @@ android {
 }
 
 androidComponents {
-    onVariants(selector().withBuildType("release")) { variant ->
+    onVariants { variant ->
+        val suffix =
+            when (variant.buildType) {
+                "release" -> ""
+                "diag" -> "-diag"
+                else -> return@onVariants
+            }
         variant.outputs.forEach { output ->
-            (output as? VariantOutputImpl)?.outputFileName?.set(output.versionName.map { "foreground2-$it.apk" })
+            (output as? VariantOutputImpl)?.outputFileName?.set(output.versionName.map { "foreground2-$it$suffix.apk" })
         }
     }
 }
 
 // Fail release builds up front with a readable message instead of AGP's signing error.
-tasks.matching { it.name == "preReleaseBuild" }.configureEach {
+tasks.matching { it.name == "preReleaseBuild" || it.name == "preDiagBuild" }.configureEach {
     val problem = keystoreProblem
     doFirst { if (problem != null) throw GradleException(problem) }
 }

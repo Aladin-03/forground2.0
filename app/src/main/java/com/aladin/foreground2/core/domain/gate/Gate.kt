@@ -4,7 +4,10 @@ import com.aladin.foreground2.core.domain.watch.WatchMode
 
 /** Where one watched app's gate is. Times are epoch ms. */
 sealed interface GateState {
-    /** Not in front, or in front with nothing pending. The next entry starts a breath. */
+    /**
+     * Nothing pending: the next entry starts a breath. In front, this only lasts while a lock screen whose lock just
+     * ended is still up (Go home is the way out); otherwise the coordinator's reconcile starts a breath.
+     */
     data object Idle : GateState
 
     /** Breath overlay is showing; started at [startedAt]. */
@@ -26,8 +29,9 @@ sealed interface GateState {
     ) : GateState
 
     /**
-     * App is usable without an overlay until [until], fixed when the window started from the app's mode then; a later
-     * mode change only affects the next window. In memory only.
+     * App is usable without an overlay until [until] (wall clock), fixed when the window started from the app's mode
+     * then; a later mode change only affects the next window. The window keeps running while the app is not in front:
+     * coming back before [until] needs no breath. In memory only.
      */
     data class Allowed(
         val until: Long,
@@ -106,6 +110,14 @@ sealed interface GateEffect {
     ) : GateEffect
 
     data object HideOverlay : GateEffect
+
+    /** Show the usage pill counting down to [until] (rule 10): the app is in front in its allowed window. */
+    data class ShowPill(
+        val until: Long,
+    ) : GateEffect
+
+    /** Hide the usage pill: the app left the front, or its window is over. */
+    data object HidePill : GateEffect
 
     data class PersistLock(
         val until: Long,
